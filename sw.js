@@ -1,7 +1,7 @@
 /* Suivi Chantier & Équipe – fonctionnement hors-ligne.
    Après une modification de index.html, change le numéro de version ci-dessous
    pour forcer la mise à jour sur le téléphone. */
-const CACHE = 'suivi-chantier-v1';
+const CACHE = 'suivi-chantier-v2';
 const ASSETS = ['./', './index.html', './manifest.json', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
