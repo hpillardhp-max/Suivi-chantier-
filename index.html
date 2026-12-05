@@ -134,10 +134,10 @@ tfoot td{font-weight:900;border-bottom:0}
 (function(){
 'use strict';
 /* =====================================================================
-   Suivi Chantier & Équipe — v2 (multi-chantiers + modification des saisies)
+   Suivi Chantier & Équipe — v3 (multi-chantiers, une équipe par chantier, modification des saisies)
    ===================================================================== */
 var KEY='suiviChantier.data.v1';   // même clé qu'en v1 : les données existantes sont reprises
-var MAX_TEAM=6;
+var MAX_TEAM=8;
 var TYPES=['Gravats','DIB','Bois','Ferraille','Terre','Autre'];
 var ST={todo:'À faire',doing:'En cours',done:'Terminée'};
 var NEXT_ST={todo:'doing',doing:'done',done:'todo'};
@@ -181,7 +181,9 @@ function normalize(d){
   ['hours','bennes','tasks'].forEach(function(k){o[k].forEach(function(e){if(!e.chantierId||!ids[e.chantierId])e.chantierId=first;});});
   o.hours.forEach(function(e){e.hours=Number(e.hours)||0;});
   if(!o.current||!ids[o.current]){var a=o.chantiers.find(function(c){return !c.archived;})||o.chantiers[0];o.current=a.id;}
-  o.version=2;
+  // v3 : chaque équipier est rattaché à l'équipe d'un chantier
+  o.team.forEach(function(m){if(!m.chantierId||!ids[m.chantierId])m.chantierId=o.current;});
+  o.version=3;
   return o;
 }
 function load(){try{var raw=localStorage.getItem(KEY);if(raw)return normalize(JSON.parse(raw));}catch(e){console.error(e);}return normalize(defaults());}
@@ -196,13 +198,16 @@ function inCur(e){return e.chantierId===S.current;}
 function nameOf(e){var m=S.team.find(function(x){return x.id===e.memberId;});return m?m.name:(e.name||'?');}
 function memberNames(ids){return(ids||[]).map(function(id){var m=S.team.find(function(x){return x.id===id;});return m?m.name:null;}).filter(Boolean).join(', ');}
 function doneDate(t){return t.doneAt?dstr(new Date(t.doneAt)):(t.date||'');}
+function teamOf(chId){return S.team.filter(function(m){return m.chantierId===chId;});}
+function activeTeam(){return teamOf(S.current).filter(function(m){return m.active;});}
+function firstActiveChantierExcept(id){var c=S.chantiers.find(function(x){return !x.archived&&x.id!==id;});return c?c.id:null;}
 function lastFor(id){return S.lastBy[id]||{type:'Gravats',benne:'',dest:''};}
 
 /* ================== ÉTAT DE L'INTERFACE ================== */
 var L0=lastFor(S.current);
 var UI={
   tab:'heures',
-  h:{date:today(),dateTouched:false,sel:[],mode:'direct',val:8,custom:'',start:'07:30',end:'16:30',pause:60,type:'N',note:''},
+  h:{date:today(),dateTouched:false,sel:[],others:false,mode:'direct',val:8,custom:'',start:'07:30',end:'16:30',pause:60,type:'N',note:''},
   b:{date:today(),dateTouched:false,time:nowTime(),timeTouched:false,type:L0.type,benne:L0.benne,dest:L0.dest,note:''},
   t:{filter:'open',title:'',members:[],date:today()},
   r:{period:'week',ref:today(),scope:'cur'},
@@ -255,8 +260,9 @@ function hoursForm(o,prefix){
 
 function vHeures(){
   var h=UI.h;
-  var act=S.team.filter(function(m){return m.active;});
-  h.sel=h.sel.filter(function(id){return act.some(function(m){return m.id===id;});});
+  var act=activeTeam();
+  var oth=S.team.filter(function(m){return m.active&&m.chantierId!==S.current;});
+  h.sel=h.sel.filter(function(id){return act.some(function(m){return m.id===id;})||(h.others&&oth.some(function(m){return m.id===id;}));});
   var day=S.hours.filter(function(e){return e.date===h.date&&inCur(e);}).sort(function(a,b){return nameOf(a).localeCompare(nameOf(b));});
   var other=S.hours.filter(function(e){return e.date===h.date&&!inCur(e);});
   var tot=day.reduce(function(a,e){return a+e.hours;},0);
@@ -266,7 +272,14 @@ function vHeures(){
   if(act.length){
     o+='<div class="chips">'+act.map(function(m){return '<button class="chip'+(h.sel.indexOf(m.id)>=0?' on':'')+'" data-act="h-sel" data-id="'+m.id+'">'+esc(m.name)+'</button>';}).join('')+'</div>';
   }else{
-    o+='<div class="empty">Aucun équipier actif.<br>Ajoute ton équipe en bas de cet écran 👇</div>';
+    o+='<div class="empty">Aucun équipier actif sur ce chantier.<br>Ajoute son équipe en bas de cet écran 👇</div>';
+  }
+  if(oth.length){
+    o+='<button class="btn sm" style="margin-top:10px" data-act="h-others">'+(h.others?'− Masquer les autres équipes':'＋ Renfort d\'une autre équipe')+'</button>';
+    if(h.others){
+      o+='<div class="chips" style="margin-top:8px">'+oth.map(function(m){return '<button class="chip'+(h.sel.indexOf(m.id)>=0?' on':'')+'" data-act="h-sel" data-id="'+m.id+'">'+esc(m.name)+' <small style="font-weight:600;opacity:.75">· '+esc(chName(m.chantierId))+'</small></button>';}).join('')+'</div>';
+      o+='<div class="hint">Les heures d\'un renfort comptent pour ce chantier-ci, sans changer son équipe.</div>';
+    }
   }
   o+=hoursForm(h,'h');
   o+='<label>Note (optionnel)</label><input data-bind="h.note" enterkeyhint="done" placeholder="ex : intempéries, livraison…" value="'+esc(h.note)+'">';
@@ -289,14 +302,17 @@ function vHeures(){
   }
   o+='</section>';
 
-  o+='<section class="card"><h2>👥 Mon équipe <span class="badge">'+S.team.length+'/'+MAX_TEAM+'</span></h2>';
-  o+=S.team.map(function(m,i){
-    return '<div class="row'+(i===0?' first':'')+'"><div class="main"><input data-team="'+m.id+'" value="'+esc(m.name)+'" aria-label="Nom" enterkeyhint="done"></div><button class="chip'+(m.active?' on':'')+'" style="min-width:92px;padding:10px 12px" data-act="team-toggle" data-id="'+m.id+'">'+(m.active?'Actif':'Inactif')+'</button><button class="icon-btn" data-act="team-del" data-id="'+m.id+'" aria-label="Retirer">🗑</button></div>';
+  var team=teamOf(S.current);
+  o+='<section class="card"><h2>👥 Équipe de ce chantier <span class="badge">'+team.length+'/'+MAX_TEAM+'</span></h2>';
+  o+=team.map(function(m,i){
+    return '<div class="row'+(i===0?' first':'')+'"><div class="main"><input data-team="'+m.id+'" value="'+esc(m.name)+'" aria-label="Nom" enterkeyhint="done"></div><button class="chip'+(m.active?' on':'')+'" style="min-width:84px;padding:10px 10px" data-act="team-toggle" data-id="'+m.id+'">'+(m.active?'Actif':'Inactif')+'</button><button class="icon-btn" data-act="team-move" data-id="'+m.id+'" aria-label="Changer d\'équipe">🔀</button><button class="icon-btn" data-act="team-del" data-id="'+m.id+'" aria-label="Retirer">🗑</button></div>';
   }).join('');
-  if(S.team.length<MAX_TEAM){
+  if(!team.length)o+='<div class="empty">Personne dans cette équipe pour l\'instant.</div>';
+  if(team.length<MAX_TEAM){
     o+='<div class="inline" style="margin-top:10px"><input id="team-new" placeholder="Nom du nouvel équipier" enterkeyhint="done" autocapitalize="words"><button class="btn primary" data-act="team-add" aria-label="Ajouter">＋</button></div>';
-  }else o+='<div class="hint">Maximum de '+MAX_TEAM+' équipiers atteint.</div>';
-  o+='<div class="hint">L\'équipe est commune à tous les chantiers. Touche un nom pour le modifier.</div></section>';
+  }else o+='<div class="hint">Maximum de '+MAX_TEAM+' équipiers atteint pour ce chantier.</div>';
+  var nOther=S.team.length-team.length;
+  o+='<div class="hint">Touche un nom pour le modifier · 🔀 = passer l\'équipier dans l\'équipe d\'un autre chantier.'+(nOther?'<br>'+nOther+' équipier(s) dans les autres équipes.':'')+'</div></section>';
   return o;
 }
 
@@ -346,7 +362,7 @@ function vBennes(){
 
 /* ---------- Onglet 3 : Tâches ---------- */
 function vTaches(){
-  var t=UI.t,act=S.team.filter(function(m){return m.active;});
+  var t=UI.t,act=activeTeam();
   var mine=S.tasks.filter(inCur);
   var open=mine.filter(function(x){return x.status!=='done';});
   var done=mine.filter(function(x){return x.status==='done';});
@@ -390,7 +406,7 @@ function renderSheet(){
   var e=UI.edit;if(!e)return;
   var o='';
   if(e.kind==='task'){
-    var pool=S.team.filter(function(m){return m.active||e.members.indexOf(m.id)>=0;});
+    var pool=S.team.filter(function(m){return (m.active&&m.chantierId===e.chantierId)||e.members.indexOf(m.id)>=0;});
     o+='<h2>Modifier la tâche</h2>';
     o+='<label>Intitulé</label><input data-bind="edit.title" value="'+esc(e.title)+'" enterkeyhint="done">';
     o+='<span class="lbl">Statut</span><div class="seg">'+['todo','doing','done'].map(function(s){return '<button class="'+(e.status===s?'on':'')+'" data-act="e-status" data-v="'+s+'">'+ST[s]+'</button>';}).join('')+'</div>';
@@ -423,7 +439,7 @@ function renderSheet(){
       var h=S.hours.filter(function(x){return x.chantierId===c.id;}).reduce(function(a,x){return a+x.hours;},0);
       var b=S.bennes.filter(function(x){return x.chantierId===c.id;}).length;
       var t=S.tasks.filter(function(x){return x.chantierId===c.id&&x.status!=='done';}).length;
-      return num(h)+' h · '+b+' rot. · '+t+' tâche'+(t>1?'s':'')+' en cours';
+      return '👷 '+teamOf(c.id).length+' · '+num(h)+' h · '+b+' rot. · '+t+' tâche'+(t>1?'s':'')+' en cours';
     };
     o+='<h2>🏗 Mes chantiers</h2><div class="hint" style="margin-top:0">Touche un chantier pour le sélectionner.</div>';
     o+=actv.map(function(c,i){return '<div class="row'+(i===0?' first':'')+'"><button class="ch-pick'+(c.id===S.current?' on':'')+'" data-act="ch-pick" data-id="'+c.id+'">'+(c.id===S.current?'✔ ':'')+esc(c.name)+'<small>'+cnt(c)+'</small></button><button class="icon-btn" data-act="ch-rename" data-id="'+c.id+'" aria-label="Renommer">✏️</button><button class="icon-btn" data-act="ch-archive" data-id="'+c.id+'" aria-label="Archiver">📦</button></div>';}).join('');
@@ -434,6 +450,17 @@ function renderSheet(){
     }
     o+='<div class="hint">📦 Archiver = le chantier disparaît de la liste mais garde son historique (récaps « Tous chantiers » et exports).</div>';
     o+='<button class="btn" data-act="e-close">Fermer</button>';
+  }
+  else if(e.kind==='move'){
+    var mm=S.team.find(function(x){return x.id===e.memberId;});
+    if(!mm){closeSheet();return;}
+    var dest=S.chantiers.filter(function(c){return !c.archived&&c.id!==mm.chantierId;});
+    o+='<h2>🔀 Changer d\'équipe : '+esc(mm.name)+'</h2><div class="hint" style="margin-top:0">Actuellement dans l\'équipe de <b>'+esc(chName(mm.chantierId))+'</b>. Ses heures déjà saisies ne bougent pas.</div>';
+    if(dest.length){
+      o+=dest.map(function(c,i){var n=teamOf(c.id).length;return '<div class="row'+(i===0?' first':'')+'"><button class="ch-pick" data-act="move-to" data-id="'+c.id+'"'+(n>=MAX_TEAM?' disabled style="opacity:.5"':'')+'>'+esc(c.name)+'<small>Équipe : '+n+'/'+MAX_TEAM+(n>=MAX_TEAM?' (complète)':'')+'</small></button></div>';}).join('');
+    }else o+='<div class="empty">Aucun autre chantier actif. Crée d\'abord un chantier avec le bouton du haut.</div>';
+    o+='<div class="hint">Juste pour une journée ? Pas besoin de le déplacer : utilise « ＋ Renfort d\'une autre équipe » dans la saisie des heures.</div>';
+    o+='<button class="btn" data-act="e-close">Annuler</button>';
   }
   else if(e.kind==='text'){
     o+='<h2>Récap à copier</h2><div class="hint">Appuie longuement dans le texte → Tout sélectionner → Copier.</div><textarea readonly style="margin-top:10px">'+esc(e.text)+'</textarea><button class="btn" data-act="e-close">Fermer</button>';
@@ -536,7 +563,7 @@ function vRecap(){
   o+='<div class="hint">'+S.chantiers.length+' chantier(s) · '+S.hours.length+' saisies d\'heures · '+S.bennes.length+' rotations · '+S.tasks.length+' tâches'+(S.lastBackup?'<br>Dernière sauvegarde : '+frDT(S.lastBackup):'')+'</div>';
   o+='<button class="btn danger" data-act="d-wipe">🗑 Tout effacer</button>';
   o+='</section>';
-  o+='<div class="hint" style="text-align:center">Suivi Chantier &amp; Équipe v2 · données stockées uniquement sur ce téléphone</div>';
+  o+='<div class="hint" style="text-align:center">Suivi Chantier &amp; Équipe v3.1 · données stockées uniquement sur ce téléphone</div>';
   return o;
 }
 
@@ -664,9 +691,13 @@ var ACT={
     var actv=S.chantiers.filter(function(c){return !c.archived;});
     if(actv.length<=1){toast('Il faut garder au moins un chantier actif');return;}
     var c=S.chantiers.find(function(x){return x.id===id;});if(!c)return;
-    if(!confirm('Archiver « '+c.name+' » ?\nSon historique est conservé.'))return;
+    var team=teamOf(id),to=firstActiveChantierExcept(id);
+    var msg='Archiver « '+c.name+' » ?\nSon historique est conservé.';
+    if(team.length)msg+='\nSes '+team.length+' équipier(s) passeront dans l\'équipe de « '+chName(to)+' » (tu pourras les déplacer avec 🔀).';
+    if(!confirm(msg))return;
+    team.forEach(function(m){m.chantierId=to;});
     c.archived=true;
-    if(S.current===id)switchChantier(S.chantiers.find(function(x){return !x.archived;}).id);
+    if(S.current===id)switchChantier(to);
     save();renderSheet();render();
   },
   'ch-unarchive':function(el,id){var c=S.chantiers.find(function(x){return x.id===id;});if(c){c.archived=false;save();renderSheet();}},
@@ -675,19 +706,30 @@ var ACT={
     if(used){toast('Ce chantier contient des saisies : garde-le archivé');return;}
     var c=S.chantiers.find(function(x){return x.id===id;});
     if(!c||!confirm('Supprimer définitivement « '+c.name+' » ?'))return;
-    S.chantiers=S.chantiers.filter(function(x){return x.id!==id;});save();renderSheet();
+    var to=firstActiveChantierExcept(id);
+    teamOf(id).forEach(function(m){m.chantierId=to;});
+    S.chantiers=S.chantiers.filter(function(x){return x.id!==id;});save();renderSheet();render();
   },
   /* --- heures --- */
   'h-sel':function(el,id){toggleIn(UI.h.sel,id);render();},
-  'h-selall':function(){var a=S.team.filter(function(m){return m.active;}).map(function(m){return m.id;});UI.h.sel=UI.h.sel.length===a.length?[]:a;render();},
+  'h-selall':function(){var a=activeTeam().map(function(m){return m.id;});var all=a.every(function(id){return UI.h.sel.indexOf(id)>=0;});UI.h.sel=all?[]:a;render();},
+  'h-others':function(){UI.h.others=!UI.h.others;render();},
   'h-mode':function(el,id,v){UI.h.mode=v;render();},
   'h-val':function(el,id,v){UI.h.val=Number(v);UI.h.custom='';render();},
   'h-pause':function(el,id,v){UI.h.pause=Number(v);render();},
   'h-type':function(el,id,v){UI.h.type=v;render();},
-  'h-save':function(){if(!UI.h.sel.length){toast('👆 Choisis au moins un équipier');return;}saveHours(UI.h.sel.slice());},
+  'h-save':function(){
+    if(!UI.h.sel.length){toast('👆 Choisis au moins un équipier');return;}
+    var dup=UI.h.sel.filter(function(id){return S.hours.some(function(e){return e.date===UI.h.date&&e.memberId===id;});});
+    if(dup.length){
+      var names=dup.map(function(id){var m=S.team.find(function(x){return x.id===id;});return m?m.name:'?';}).join(', ');
+      if(!confirm(names+' a/ont déjà des heures le '+fr(UI.h.date)+' (ce chantier ou un autre). Ajouter quand même ?'))return;
+    }
+    saveHours(UI.h.sel.slice());
+  },
   'h-all':function(){
-    var ids=S.team.filter(function(m){return m.active;}).map(function(m){return m.id;});
-    if(!ids.length){toast('Aucun équipier actif');return;}
+    var ids=activeTeam().map(function(m){return m.id;});
+    if(!ids.length){toast('Aucun équipier actif dans l\'équipe de ce chantier');return;}
     var hv=computeHours(UI.h);if(!isFinite(hv)||hv<=0||hv>24){toast('⛔ Durée invalide');return;}
     var dup=ids.filter(function(id){return S.hours.some(function(e){return e.date===UI.h.date&&e.memberId===id;});});
     if(dup.length&&!confirm(dup.length+' équipier(s) ont déjà des heures le '+fr(UI.h.date)+' (ce chantier ou un autre). Ajouter quand même ?'))return;
@@ -704,8 +746,15 @@ var ACT={
   'team-add':function(){
     var inp=$('#team-new'),n=(inp&&inp.value||'').trim();
     if(!n){toast('Saisis un nom');if(inp)inp.focus();return;}
-    if(S.team.length>=MAX_TEAM)return;
-    S.team.push({id:uid(),name:n,active:true});save();render();toast('👷 '+n+' ajouté à l\'équipe');
+    if(teamOf(S.current).length>=MAX_TEAM)return;
+    S.team.push({id:uid(),name:n,active:true,chantierId:S.current});save();render();toast('👷 '+n+' ajouté à l\'équipe de '+cur().name);
+  },
+  'team-move':function(el,id){openSheet({kind:'move',memberId:id});},
+  'move-to':function(el,id){
+    var m=S.team.find(function(x){return x.id===UI.edit.memberId;});if(!m)return;
+    if(teamOf(id).length>=MAX_TEAM){toast('Cette équipe est complète ('+MAX_TEAM+')');return;}
+    m.chantierId=id;UI.h.sel=UI.h.sel.filter(function(x){return x!==m.id;});
+    save();closeSheet();render();toast('🔀 '+m.name+' → équipe de '+chName(id));
   },
   'team-toggle':function(el,id){var m=S.team.find(function(x){return x.id===id;});if(m){m.active=!m.active;save();render();}},
   'team-del':function(el,id){
